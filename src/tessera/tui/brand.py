@@ -20,7 +20,13 @@ def wordmark(version: str | None = None) -> str:
     return f"{STAR_GLYPH} tessera {v}"
 
 
-def topbar_markup(step_num: str, step_name: str, version: str | None = None) -> str:
+def topbar_markup(
+    step_num: str,
+    step_name: str,
+    version: str | None = None,
+    *,
+    subtitle: str = "mosaico tastiera-first",
+) -> str:
     v = version or __version__
     a, b, c = STAR_LOCKUP
     ink = "#e8eef4"
@@ -29,11 +35,15 @@ def topbar_markup(step_num: str, step_name: str, version: str | None = None) -> 
     return (
         f"[bold {ink}]{a}[/]   [bold {mint}]{step_num}  {step_name}[/]\n"
         f"[bold {ink}]{b}[/]  [bold {mint}]tessera[/] [dim]{v}[/]\n"
-        f"[bold {ink}]{c}[/]   [dim {muted}]mosaico tastiera-first[/]"
+        f"[bold {ink}]{c}[/]   [dim {muted}]{subtitle}[/]"
     )
 
 
-def welcome_banner(version: str | None = None) -> str:
+def welcome_banner(
+    version: str | None = None,
+    *,
+    subtitle: str = "mosaico del tuo linux",
+) -> str:
     v = version or __version__
     ink = "#e8eef4"
     mint = "#7ee0c6"
@@ -41,7 +51,7 @@ def welcome_banner(version: str | None = None) -> str:
     return (
         f"[bold {ink}]      ╱╲[/]\n"
         f"[bold {ink}]   ╱╲╱  ╲╱╲[/]   [bold {mint}]tessera[/]  [dim]{v}[/]\n"
-        f"[bold {ink}]   ╲╱╲  ╱╲╱[/]   [italic {muted}]mosaico del tuo linux[/]\n"
+        f"[bold {ink}]   ╲╱╲  ╱╲╱[/]   [italic {muted}]{subtitle}[/]\n"
         f"[bold {ink}]      ╲╱[/]\n"
     )
 
@@ -54,5 +64,5 @@ def rail_brand() -> str:
         f"[bold {ink}]{a}[/]\n"
         f"[bold {ink}]{b}[/] [bold {mint}]tessera[/]\n"
         f"[bold {ink}]{c}[/]\n"
-        f"[dim]─────────[/]"
+        "[dim]─────────[/]"
     )

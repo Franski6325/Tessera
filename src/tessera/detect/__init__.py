@@ -1,11 +1,21 @@
+"""Hardware and OS snapshot collection with strict probe error isolation."""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import TypeVar
+
 from tessera.detect._io import note
-from tessera.detect.cpu import detect_cpu
-from tessera.detect.memory import detect_memory
-from tessera.detect.gpu import detect_gpu
-from tessera.detect.storage import detect_storage
-from tessera.detect.network import detect_network
 from tessera.detect.battery import detect_battery
+from tessera.detect.cpu import detect_cpu
 from tessera.detect.distro import detect_distro
+from tessera.detect.gpu import detect_gpu
+from tessera.detect.managers import detect_managers
+from tessera.detect.memory import detect_memory
+from tessera.detect.network import detect_network
 from tessera.detect.platform import (
     classify_chassis,
     detect_audio,
@@ -14,9 +24,10 @@ from tessera.detect.platform import (
     detect_usb,
     detect_virt,
 )
-from tessera.detect.managers import detect_managers
+from tessera.detect.storage import detect_storage
 from tessera.exceptions import ProbeError, UnsupportedPlatformError
 from tessera.models import (
+    AudioDevice,
     BatteryInfo,
     CpuInfo,
     DistroFamily,
@@ -24,16 +35,17 @@ from tessera.models import (
     DmiInfo,
     GpuInfo,
     HardwareSnapshot,
+    ManagerStatus,
     MemoryInfo,
     NetworkInfo,
     ProbeNote,
     StorageInfo,
+    ThermalZone,
+    UsbDevice,
     VirtInfo,
 )
 
-import os
-import sys
-from datetime import datetime, timezone
+T = TypeVar("T")
 
 
 def _empty_cpu() -> CpuInfo:
@@ -72,7 +84,7 @@ def _empty_distro() -> DistroInfo:
     return DistroInfo("unknown", (), "unknown", "", DistroFamily.UNKNOWN, "unknown", "", None)
 
 
-def _catch(fn, notes: list[ProbeNote], fallback):
+def _catch(fn: Callable[[], T], notes: list[ProbeNote], fallback: Callable[[], T]) -> T:
     try:
         return fn()
     except ProbeError as exc:
@@ -100,19 +112,37 @@ def collect_snapshot() -> HardwareSnapshot:
     network = _catch(detect_network, notes, _empty_net)
     battery = _catch(detect_battery, notes, _empty_bat)
     dmi = _catch(detect_dmi, notes, _empty_dmi)
-    usb = _catch(detect_usb, notes, lambda: tuple())
-    audio = _catch(detect_audio, notes, lambda: tuple())
-    thermals = _catch(detect_thermals, notes, lambda: tuple())
+    usb: tuple[UsbDevice, ...] = _catch(detect_usb, notes, lambda: ())
+    audio: tuple[AudioDevice, ...] = _catch(detect_audio, notes, lambda: ())
+    thermals: tuple[ThermalZone, ...] = _catch(detect_thermals, notes, lambda: ())
     virt = _catch(detect_virt, notes, _empty_virt)
-    managers = _catch(lambda: detect_managers(distro.family), notes, lambda: tuple())
+    managers: tuple[ManagerStatus, ...] = _catch(
+        lambda: detect_managers(distro.family), notes, lambda: ()
+    )
 
     chassis = classify_chassis(dmi, virt, battery.present)
     for part in (cpu, memory, gpu, storage, network, battery, virt, distro):
-        notes.extend(getattr(part, "notes", ()))
+        notes.extend(part.notes)
+
+    if distro.family != DistroFamily.UNKNOWN and not any(m.native and m.present for m in managers):
+        notes.append(
+            note(
+                "mgr.native_missing",
+                "Il gestore nativo della distro non risulta nel PATH. "
+                "Tessera può solo pianificare, non applicare pacchetti.",
+                "error",
+            )
+        )
 
     hot = [z for z in thermals if z.celsius is not None and z.celsius >= 85]
     if hot:
-        notes.append(note("thermal.hot", f"Zone calde: {', '.join(z.name for z in hot)}. Meglio quiet/battery.", "warning"))
+        notes.append(
+            note(
+                "thermal.hot",
+                f"Zone calde: {', '.join(z.name for z in hot)}. Meglio quiet/battery.",
+                "warning",
+            )
+        )
 
     return HardwareSnapshot(
         hostname=network.hostname,
@@ -131,7 +161,7 @@ def collect_snapshot() -> HardwareSnapshot:
         virt=virt,
         managers=managers,
         notes=tuple(notes),
-        collected_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        collected_at=datetime.now(UTC).isoformat(timespec="seconds"),
     )
 
 

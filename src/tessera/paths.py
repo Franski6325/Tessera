@@ -21,6 +21,10 @@ def config_dir() -> Path:
     return _xdg("XDG_CONFIG_HOME", home() / ".config") / "tessera"
 
 
+def profiles_dir() -> Path:
+    return config_dir() / "profiles"
+
+
 def data_dir() -> Path:
     return _xdg("XDG_DATA_HOME", home() / ".local" / "share") / "tessera"
 
@@ -37,10 +41,23 @@ def journal_dir() -> Path:
     return state_dir() / "journal"
 
 
+def backups_dir() -> Path:
+    return state_dir() / "backups"
+
+
 def plans_dir() -> Path:
     return data_dir() / "plans"
 
 
 def ensure_layout() -> None:
-    for path in (config_dir(), data_dir(), state_dir(), cache_dir(), journal_dir(), plans_dir()):
+    for path in (
+        config_dir(),
+        profiles_dir(),
+        data_dir(),
+        state_dir(),
+        cache_dir(),
+        journal_dir(),
+        backups_dir(),
+        plans_dir(),
+    ):
         path.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --extra dev
+
+      - name: Lint with ruff
+        run: uv run ruff check src tests scripts
+
+      - name: Type check with mypy (strict)
+        run: uv run mypy src
+
+      - name: Run pytest suite
+        run: uv run pytest -v
+
+      - name: Validate exported bash plan syntax
+        run: |
+          uv run tessera plan --roles cyber,developer --security hardened --export --dry-run
+          for script in "$HOME/.local/share/tessera/plans/"*.sh; do
+            bash -n "$script"
+          done

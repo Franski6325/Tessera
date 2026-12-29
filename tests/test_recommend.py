@@ -1,7 +1,7 @@
-from tessera.engine.recommend import recommend
-from tessera.models import ChassisKind, PowerProfile, SecurityLevel
-
 from conftest import snap
+
+from tessera.engine.recommend import recommend
+from tessera.models import ChassisKind, DistroFamily, PowerProfile, RoleId, SecurityLevel
 
 
 def test_desktop_powerful_prefers_performance():
@@ -37,9 +37,18 @@ def test_same_snapshot_same_recommendation():
     assert a.scores == b.scores
 
 
-def test_encrypted_laptop_hardens_security():
-    reco = recommend(snap(encrypted=True, chassis=ChassisKind.LAPTOP))
+def test_encrypted_laptop_hardens_security_and_fixes_typo():
+    reco = recommend(snap(encrypted=True, chassis=ChassisKind.LAPTOP), lang="it")
     assert reco.security in {SecurityLevel.HARDENED, SecurityLevel.FORTRESS}
+    joined = " ".join(reco.rationale)
+    assert "raffreddato" not in joined
+    assert "rafforzato" in joined
+
+
+def test_recommend_english_locale():
+    reco = recommend(snap(encrypted=True, chassis=ChassisKind.LAPTOP), lang="en")
+    joined = " ".join(reco.rationale)
+    assert "Root already encrypted" in joined
 
 
 def test_live_usb_relaxes_security():
@@ -48,7 +57,5 @@ def test_live_usb_relaxes_security():
 
 
 def test_kali_hints_cyber():
-    from tessera.models import RoleId
-
-    reco = recommend(snap(distro_id="kali", family=__import__("tessera.models", fromlist=["DistroFamily"]).DistroFamily.KALI))
+    reco = recommend(snap(distro_id="kali", family=DistroFamily.KALI))
     assert RoleId.CYBER in reco.roles_hint

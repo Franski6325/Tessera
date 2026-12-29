@@ -1,11 +1,11 @@
-"""Network interfaces from sysfs + /proc/net."""
+"""Network interfaces from sysfs + /proc/net with normalized IPv6 deduplication."""
 
 from __future__ import annotations
 
+import ipaddress
 import socket
-from pathlib import Path
 
-from tessera.detect._io import list_dir, note, read_int, read_text
+from tessera.detect._io import list_dir, note, read_int, read_text, try_run, which
 from tessera.models import NetIface, NetworkInfo, ProbeNote
 
 
@@ -39,19 +39,20 @@ def detect_network() -> NetworkInfo:
     return NetworkInfo(interfaces=tuple(ifaces), hostname=hostname, notes=tuple(notes))
 
 
+def _normalize_v6(raw: str) -> str:
+    """Normalize an IPv6 address (with optional /prefix) to compressed RFC 5952 form."""
+    addr_part, sep, prefix = raw.partition("/")
+    try:
+        compressed = str(ipaddress.IPv6Address(addr_part))
+    except ValueError:
+        return raw
+    return f"{compressed}/{prefix}" if sep and prefix else compressed
+
+
 def _addrs(iface: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     v4: list[str] = []
     v6: list[str] = []
-    fib = Path("/proc/net/fib_trie")
-    # Prefer ip -o if present is avoided to keep zero deps; parse /proc/net/if_inet6 and `ip` optional.
-    inet6 = read_text("/proc/net/if_inet6", default="") or ""
-    for line in inet6.splitlines():
-        parts = line.split()
-        if len(parts) >= 6 and parts[5] == iface:
-            hexaddr = parts[0]
-            v6.append(_expand_v6(hexaddr))
-    # IPv4: /proc/net/fib_trie is painful; use getaddr-like via sysfs only when `ip` missing.
-    from tessera.detect._io import try_run, which
+    seen_v6_ips: set[str] = set()
 
     if which("ip"):
         raw = try_run(["ip", "-o", "addr", "show", "dev", iface])
@@ -59,17 +60,32 @@ def _addrs(iface: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
             for line in raw.splitlines():
                 if "inet " in line:
                     try:
-                        v4.append(line.split("inet ")[1].split()[0])
+                        addr4 = line.split("inet ")[1].split()[0]
+                        if addr4 not in v4:
+                            v4.append(addr4)
                     except IndexError:
                         continue
                 if "inet6 " in line:
                     try:
-                        addr = line.split("inet6 ")[1].split()[0]
-                        if addr not in v6:
-                            v6.append(addr)
+                        addr6 = _normalize_v6(line.split("inet6 ")[1].split()[0])
+                        bare = addr6.split("/", 1)[0]
+                        if bare not in seen_v6_ips:
+                            seen_v6_ips.add(bare)
+                            v6.append(addr6)
                     except IndexError:
                         continue
-    del fib
+
+    inet6 = read_text("/proc/net/if_inet6", default="") or ""
+    for line in inet6.splitlines():
+        parts = line.split()
+        if len(parts) >= 6 and parts[5] == iface:
+            expanded = _expand_v6(parts[0])
+            norm = _normalize_v6(expanded)
+            bare = norm.split("/", 1)[0]
+            if bare not in seen_v6_ips:
+                seen_v6_ips.add(bare)
+                v6.append(norm)
+
     return tuple(v4), tuple(v6)
 
 

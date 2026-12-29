@@ -8,6 +8,8 @@ from tessera.catalog.packages import Pkg, name_for
 from tessera.exceptions import PackageManagerError
 from tessera.models import DistroFamily, ManagerKind, ManagerStatus
 
+_NONROOT_MANAGERS = frozenset({ManagerKind.YAY, ManagerKind.PARU, ManagerKind.PIPX})
+
 
 @dataclass(frozen=True)
 class InstallSpec:
@@ -17,9 +19,13 @@ class InstallSpec:
     display_name: str
     via: str  # native | aur | blackarch | flatpak | pipx | missing
     note: str = ""
+    run_as_user: bool = False
 
 
-def pick_primary(managers: tuple[ManagerStatus, ...], preferred: ManagerKind | None) -> ManagerStatus | None:
+def pick_primary(
+    managers: tuple[ManagerStatus, ...],
+    preferred: ManagerKind | None,
+) -> ManagerStatus | None:
     present = [m for m in managers if m.present]
     if preferred:
         for m in present:
@@ -41,26 +47,68 @@ def resolve_install(
     enable_flatpak: bool = False,
 ) -> InstallSpec:
     native_name = name_for(pkg, family)
-    aur_ok = primary in {ManagerKind.YAY, ManagerKind.PARU} or ManagerKind.YAY in extra or ManagerKind.PARU in extra
-    helper = primary if primary in {ManagerKind.YAY, ManagerKind.PARU} else (
-        ManagerKind.PARU if ManagerKind.PARU in extra else ManagerKind.YAY if ManagerKind.YAY in extra else None
+    aur_ok = (
+        primary in {ManagerKind.YAY, ManagerKind.PARU}
+        or ManagerKind.YAY in extra
+        or ManagerKind.PARU in extra
+    )
+    helper = (
+        primary
+        if primary in {ManagerKind.YAY, ManagerKind.PARU}
+        else (
+            ManagerKind.PARU
+            if ManagerKind.PARU in extra
+            else ManagerKind.YAY
+            if ManagerKind.YAY in extra
+            else None
+        )
     )
 
-    if native_name:
+    # Native distro package (skip if primary itself is flatpak/pipx)
+    if native_name and primary not in {ManagerKind.FLATPAK, ManagerKind.PIPX, ManagerKind.SNAP}:
         argv = _native_install(primary, native_name, family)
-        return InstallSpec(pkg.id, primary, argv, native_name, "native")
+        return InstallSpec(
+            pkg.id,
+            primary,
+            argv,
+            native_name,
+            "native",
+            run_as_user=primary in _NONROOT_MANAGERS,
+        )
 
-    if enable_blackarch and pkg.blackarch and primary in {ManagerKind.PACMAN, ManagerKind.YAY, ManagerKind.PARU}:
+    if (
+        enable_blackarch
+        and pkg.blackarch
+        and primary in {ManagerKind.PACMAN, ManagerKind.YAY, ManagerKind.PARU}
+    ):
         argv = _native_install(primary, pkg.blackarch, family)
-        return InstallSpec(pkg.id, primary, argv, pkg.blackarch, "blackarch",
-                           "Richiede repo BlackArch abilitato (scelta esplicita).")
+        return InstallSpec(
+            pkg.id,
+            primary,
+            argv,
+            pkg.blackarch,
+            "blackarch",
+            "Richiede repo BlackArch abilitato (scelta esplicita).",
+            run_as_user=primary in _NONROOT_MANAGERS,
+        )
 
     if aur_ok and pkg.aur and helper:
         argv = (helper.value, "-S", "--needed", pkg.aur)
-        return InstallSpec(pkg.id, helper, argv, pkg.aur, "aur",
-                           "AUR: pacchetto community. Tessera non esegue PKGBUILD senza --needed e conferma.")
+        return InstallSpec(
+            pkg.id,
+            helper,
+            argv,
+            pkg.aur,
+            "aur",
+            "AUR: pacchetto community. Eseguito come utente non-root con --needed.",
+            run_as_user=True,
+        )
 
-    if enable_flatpak and pkg.flatpak and (primary == ManagerKind.FLATPAK or ManagerKind.FLATPAK in extra):
+    if pkg.flatpak and (
+        primary == ManagerKind.FLATPAK
+        or (enable_flatpak and ManagerKind.FLATPAK in extra)
+        or enable_flatpak
+    ):
         return InstallSpec(
             pkg.id,
             ManagerKind.FLATPAK,
@@ -70,7 +118,14 @@ def resolve_install(
         )
 
     if pkg.pipx and (primary == ManagerKind.PIPX or ManagerKind.PIPX in extra):
-        return InstallSpec(pkg.id, ManagerKind.PIPX, ("pipx", "install", pkg.pipx), pkg.pipx, "pipx")
+        return InstallSpec(
+            pkg.id,
+            ManagerKind.PIPX,
+            ("pipx", "install", pkg.pipx),
+            pkg.pipx,
+            "pipx",
+            run_as_user=True,
+        )
 
     return InstallSpec(
         pkg.id,
@@ -78,16 +133,18 @@ def resolve_install(
         (),
         pkg.id,
         "missing",
-        "Nessun pacchetto equivalente in questo gestore. Cambia gestore, abilita BlackArch/Flathub, o togli lo strumento.",
+        "Nessun pacchetto equivalente in questo gestore. "
+        "Cambia gestore, abilita BlackArch/Flathub, o togli lo strumento.",
     )
 
 
 def _native_install(primary: ManagerKind, name: str, family: DistroFamily) -> tuple[str, ...]:
+    del family
     # multi-name (fedora '@group' or 'gcc make') — split carefully
     bits = name.split()
     if primary == ManagerKind.NALA:
         return ("nala", "install", "-y", *bits)
-    if primary in {ManagerKind.APT}:
+    if primary == ManagerKind.APT:
         return ("apt-get", "install", "-y", *bits)
     if primary == ManagerKind.PACMAN:
         return ("pacman", "-S", "--needed", "--noconfirm", *bits)
@@ -107,16 +164,21 @@ def _native_install(primary: ManagerKind, name: str, family: DistroFamily) -> tu
         return ("emerge", "--ask=n", *bits)
     if primary == ManagerKind.NIX:
         return ("nix-env", "-iA", *bits)
-    raise PackageManagerError(f"Gestore {primary.value} non mappato per l'installazione.", code="pkg.map")
+    raise PackageManagerError(
+        f"Gestore {primary.value} non mappato per l'installazione.",
+        code="pkg.map",
+    )
 
 
 def refresh_argv(kind: ManagerKind) -> tuple[str, ...]:
+    """Refresh package metadata safely.
+
+    Note: on Arch (pacman/yay/paru) bare `-Sy` without `-u` causes unsupported partial upgrades,
+    so Arch uses combined `-Syu` in upgrade_argv() instead of a standalone `-Sy`.
+    """
     return {
         ManagerKind.APT: ("apt-get", "update"),
         ManagerKind.NALA: ("nala", "update"),
-        ManagerKind.PACMAN: ("pacman", "-Sy"),
-        ManagerKind.YAY: ("yay", "-Sy"),
-        ManagerKind.PARU: ("paru", "-Sy"),
         ManagerKind.DNF: ("dnf", "makecache"),
         ManagerKind.YUM: ("yum", "makecache"),
         ManagerKind.ZYPPER: ("zypper", "refresh"),
@@ -129,13 +191,13 @@ def refresh_argv(kind: ManagerKind) -> tuple[str, ...]:
 
 
 def upgrade_argv(kind: ManagerKind) -> tuple[str, ...]:
-    """Security-friendly upgrade. Never dist-upgrade / -Syu without the plan calling it out."""
+    """Safe upgrade argv. On Arch, sync + upgrade atomically (-Syu) to avoid partial upgrades."""
     return {
         ManagerKind.APT: ("apt-get", "upgrade", "-y"),
         ManagerKind.NALA: ("nala", "upgrade", "-y"),
-        ManagerKind.PACMAN: ("pacman", "-Su", "--noconfirm"),
-        ManagerKind.YAY: ("yay", "-Su", "--noconfirm"),
-        ManagerKind.PARU: ("paru", "-Su", "--noconfirm"),
+        ManagerKind.PACMAN: ("pacman", "-Syu", "--noconfirm"),
+        ManagerKind.YAY: ("yay", "-Syu", "--noconfirm"),
+        ManagerKind.PARU: ("paru", "-Syu", "--noconfirm"),
         ManagerKind.DNF: ("dnf", "upgrade", "-y"),
         ManagerKind.YUM: ("yum", "update", "-y"),
         ManagerKind.ZYPPER: ("zypper", "--non-interactive", "update"),
@@ -143,6 +205,10 @@ def upgrade_argv(kind: ManagerKind) -> tuple[str, ...]:
         ManagerKind.XBPS: ("xbps-install", "-u"),
         ManagerKind.FLATPAK: ("flatpak", "update", "-y"),
     }.get(kind, ())
+
+
+def is_nonroot_manager(kind: ManagerKind) -> bool:
+    return kind in _NONROOT_MANAGERS
 
 
 PROTECTED_NATIVE = frozenset(
@@ -168,17 +234,21 @@ def retire_helper_argv(kind: ManagerKind) -> tuple[str, ...]:
             code="pkg.protected",
             hint="Puoi aggiungere nala/paru/flatpak accanto, non al posto di apt/pacman/dnf.",
         )
-    # -R without -s/-ns: keep deps that other packages need. Does not touch packages installed *through* the helper.
+    # -R without -s/-ns: keep deps that other packages need.
+    # Does not touch packages installed *through* the helper.
     if kind in {ManagerKind.YAY, ManagerKind.PARU}:
         return ("pacman", "-R", "--noconfirm", kind.value)
     if kind == ManagerKind.NALA:
         return ("apt-get", "remove", "-y", "nala")
     if kind == ManagerKind.SNAP:
-        return ("snap", "remove", "snapd")  # still dangerous — planner marks high risk and asks
+        return ("snap", "remove", "snapd")  # high risk — planner flags and asks
     if kind == ManagerKind.FLATPAK:
         raise PackageManagerError(
             "Rimuovere flatpak cancellerebbe il runtime delle app Flatpak. Tessera rifiuta.",
             code="pkg.flatpak_keep",
             hint="Disinstalla singole app flatpak, non il gestore.",
         )
-    raise PackageManagerError(f"Non so come dismettere {kind.value} in sicurezza.", code="pkg.retire")
+    raise PackageManagerError(
+        f"Non so come dismettere {kind.value} in sicurezza.",
+        code="pkg.retire",
+    )

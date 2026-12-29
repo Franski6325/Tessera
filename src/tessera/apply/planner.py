@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+import shlex
+from datetime import UTC, datetime
 
-from tessera.catalog.packages import by_id, for_roles
+from tessera.catalog.packages import Pkg, by_id, for_roles
+from tessera.catalog.packages import n as pkg_names
 from tessera.catalog.power import actions_for
 from tessera.catalog.security import CONTROLS
 from tessera.models import (
@@ -19,8 +21,9 @@ from tessera.models import (
     RoleId,
     UserChoices,
 )
-from tessera.pkg.query import installed_names
+from tessera.pkg.query import installed_by_manager, is_spec_installed
 from tessera.pkg.resolve import (
+    is_nonroot_manager,
     pick_primary,
     refresh_argv,
     resolve_install,
@@ -30,16 +33,19 @@ from tessera.pkg.resolve import (
 
 
 def _sid(*parts: str) -> str:
-    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:10]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:10]
 
 
 def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
     warnings: list[str] = []
     steps: list[PlanStep] = []
-    journal_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    journal_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
     if snapshot.virt.live_usb:
-        warnings.append("Sessione live: i passi persistenti verranno comunque scritti nello script, ma il disco live potrebbe non tenerli.")
+        warnings.append(
+            "Sessione live: i passi persistenti verranno comunque scritti nello script, "
+            "ma il disco live potrebbe non tenerli."
+        )
     if snapshot.virt.is_container:
         warnings.append("Container: sysctl, firewall host e governor CPU saranno marcati skip.")
     if snapshot.virt.wsl:
@@ -51,10 +57,15 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
     family = snapshot.distro.family
 
     if primary is None:
-        warnings.append("Nessun gestore pacchetti utilizzabile: solo file di hardening locali (se non container).")
+        warnings.append(
+            "Nessun gestore pacchetti utilizzabile: solo file di hardening locali (se non container)."
+        )
     else:
         if primary_status and primary_status.locked:
-            warnings.append(f"Gestore {primary.value} in lock ({primary_status.lock_reason}). Sblocca prima di applicare.")
+            warnings.append(
+                f"Gestore {primary.value} in lock ({primary_status.lock_reason}). "
+                "Sblocca prima di applicare."
+            )
 
         ref = refresh_argv(primary)
         if ref:
@@ -64,9 +75,10 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
                     title=f"Aggiorna indici {primary.value}",
                     kind="package",
                     command=ref,
-                    privileged=primary != ManagerKind.PIPX,
+                    privileged=not is_nonroot_manager(primary),
                     reversible=True,
                     risk="low",
+                    run_as_user=is_nonroot_manager(primary),
                 )
             )
         up = upgrade_argv(primary)
@@ -77,14 +89,15 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
                     title=f"Aggiorna pacchetti già installati ({primary.value})",
                     kind="package",
                     command=up,
-                    privileged=True,
+                    privileged=not is_nonroot_manager(primary),
                     reversible=False,
                     risk="medium",
-                    notes="Upgrade, non dist-upgrade. I pacchetti restano; non si toccano i dati in $HOME.",
+                    notes="Upgrade sicuro senza dist-upgrade. I dati in $HOME restano intatti.",
+                    run_as_user=is_nonroot_manager(primary),
                 )
             )
 
-    # Retire helpers — after new helper is present in extra/primary
+    # Retire helpers — removes only the helper wrapper, never installed apps
     for helper in choices.retire_helpers:
         try:
             argv = retire_helper_argv(helper)
@@ -117,15 +130,17 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
                 privileged=False,
                 reversible=True,
                 risk="low",
-                notes="Esegui solo lo strap ufficiale da blackarch.org dopo aver verificato HTTPS/GPG. Tessera non scarica strap da mirror non verificati.",
+                notes=(
+                    "Esegui solo lo strap ufficiale da blackarch.org dopo aver verificato "
+                    "HTTPS/GPG. Tessera non scarica strap da mirror non verificati."
+                ),
             )
         )
 
-    if choices.enable_flatpak and not any(m.kind == ManagerKind.FLATPAK and m.present for m in snapshot.managers):
+    has_flatpak = any(m.kind == ManagerKind.FLATPAK and m.present for m in snapshot.managers)
+    if choices.enable_flatpak and not has_flatpak:
         if primary:
-            from tessera.catalog.packages import Pkg
-            from tessera.catalog.packages import n as names
-            dummy = Pkg("flatpak", (RoleId.DAILY,), "flatpak", "flatpak", names("flatpak"))
+            dummy = Pkg("flatpak", (RoleId.DAILY,), "flatpak", "flatpak", pkg_names("flatpak"))
             spec = resolve_install(dummy, family, primary, extra=extra)
             if spec.argv:
                 steps.append(
@@ -134,9 +149,10 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
                         title="Installa flatpak",
                         kind="package",
                         command=spec.argv,
-                        privileged=True,
+                        privileged=not spec.run_as_user,
                         reversible=True,
                         risk="low",
+                        run_as_user=spec.run_as_user,
                     )
                 )
         steps.append(
@@ -144,14 +160,21 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
                 id=_sid("flathub"),
                 title="Aggiungi remote Flathub",
                 kind="package",
-                command=("flatpak", "remote-add", "--if-not-exists", "flathub", "https://flathub.org/repo/flathub.flatpakrepo"),
+                command=(
+                    "flatpak",
+                    "remote-add",
+                    "--if-not-exists",
+                    "flathub",
+                    "https://flathub.org/repo/flathub.flatpakrepo",
+                ),
                 privileged=True,
                 reversible=True,
                 risk="low",
             )
         )
 
-    # Power
+    # Power profile actions
+    skip_container = "container" if snapshot.virt.is_container else None
     for action in actions_for(choices.power, snapshot):
         if action.id.startswith("cpu_"):
             gov = {
@@ -169,39 +192,96 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
                     privileged=True,
                     reversible=True,
                     risk="low",
-                    skip_if="container" if snapshot.virt.is_container else None,
+                    skip_if=skip_container,
                     notes=action.notes,
                 )
             )
-        for pkg_name in action.packages:
+        elif action.id == "sata_alpm":
             steps.append(
                 PlanStep(
-                    id=_sid("ppkg", pkg_name),
-                    title=f"Pacchetto profilo energetico: {pkg_name}",
-                    kind="package",
-                    command=_install_raw(primary, pkg_name) if primary else (),
+                    id=_sid("sata-alpm"),
+                    title=action.title,
+                    kind="file",
+                    command=("tessera-internal", "sata-alpm"),
                     privileged=True,
                     reversible=True,
                     risk="low",
+                    skip_if=skip_container,
+                    notes=action.notes,
+                )
+            )
+        elif action.id == "dgpu_hint":
+            steps.append(
+                PlanStep(
+                    id=_sid("dgpu-hint"),
+                    title=action.title,
+                    kind="info",
+                    command=("true",),
+                    privileged=False,
+                    reversible=True,
+                    risk="low",
+                    notes=action.notes,
                 )
             )
 
-    # Security files
-    enabled = {t.id: t.enabled for t in choices.toggles}
-    for ctrl in CONTROLS:
-        if not enabled.get(ctrl.id, False):
-            continue
-        steps.extend(_security_steps(ctrl.id, snapshot, choices))
+        for pkg_name in action.packages:
+            cmd = _install_raw(primary, pkg_name) if primary else ()
+            if cmd:
+                steps.append(
+                    PlanStep(
+                        id=_sid("ppkg", pkg_name),
+                        title=f"Pacchetto profilo energetico: {pkg_name}",
+                        kind="package",
+                        command=cmd,
+                        privileged=not (primary is not None and is_nonroot_manager(primary)),
+                        reversible=True,
+                        risk="low",
+                        run_as_user=primary is not None and is_nonroot_manager(primary),
+                    )
+                )
+        if action.service:
+            steps.append(
+                PlanStep(
+                    id=_sid("psvc", action.service),
+                    title=f"Abilita servizio profilo energetico: {action.service}",
+                    kind="service",
+                    command=("tessera-internal", "service", action.service),
+                    privileged=True,
+                    reversible=True,
+                    risk="low",
+                    skip_if=skip_container,
+                )
+            )
+        if action.tuned_profile:
+            steps.append(
+                PlanStep(
+                    id=_sid("tuned", action.tuned_profile),
+                    title=f"Imposta profilo tuned → {action.tuned_profile}",
+                    kind="service",
+                    command=("tessera-internal", "tuned", action.tuned_profile),
+                    privileged=True,
+                    reversible=True,
+                    risk="low",
+                    skip_if=skip_container,
+                )
+            )
 
-    # Packages for roles
+    # Packages for roles (plus required security tooling like firejail if toggled on)
+    enabled_controls = {t.id: t.enabled for t in choices.toggles}
     selected = set(choices.selected_packages)
+    if enabled_controls.get("firejail", False):
+        selected.add("firejail")
+    if enabled_controls.get("fail2ban", False) and primary is not None:
+        selected.add("fail2ban")
+
     available = {p.id: p for p in for_roles(choices.roles)}
-    already: set[str] = set()
+    managers_to_query: list[ManagerKind] = []
     if primary:
-        try:
-            already = installed_names(primary)
-        except Exception:  # noqa: BLE001
-            already = set()
+        managers_to_query.append(primary)
+    managers_to_query.extend(extra)
+    if choices.enable_flatpak and ManagerKind.FLATPAK not in managers_to_query:
+        managers_to_query.append(ManagerKind.FLATPAK)
+    installed_map = installed_by_manager(managers_to_query)
 
     low_ram = snapshot.memory.total_gib < 8
     for pid in sorted(selected):
@@ -210,7 +290,10 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
             warnings.append(f"Pacchetto catalogo sconosciuto: {pid}")
             continue
         if pkg.heavy and low_ram:
-            warnings.append(f"{pkg.id} è pesante per {snapshot.memory.total_gib:.1f} GiB RAM: resta nel piano ma valuta di toglierlo.")
+            warnings.append(
+                f"{pkg.id} è pesante per {snapshot.memory.total_gib:.1f} GiB RAM: "
+                "resta nel piano ma valuta di toglierlo."
+            )
         if not primary:
             warnings.append(f"Salto {pkg.id}: niente gestore.")
             continue
@@ -237,7 +320,8 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
                 )
             )
             continue
-        if spec.display_name in already or spec.pkg_id in already:
+        already = installed_map.get(spec.manager, set())
+        if is_spec_installed(spec.display_name, spec.pkg_id, already):
             steps.append(
                 PlanStep(
                     id=_sid("have", pkg.id),
@@ -256,15 +340,24 @@ def build_plan(snapshot: HardwareSnapshot, choices: UserChoices) -> ApplyPlan:
                 title=f"Installa {spec.display_name} [{spec.via}]",
                 kind="package",
                 command=spec.argv,
-                privileged=spec.manager != ManagerKind.PIPX,
+                privileged=not spec.run_as_user,
                 reversible=True,
                 risk="low" if spec.via == "native" else "medium",
                 notes=spec.note,
+                run_as_user=spec.run_as_user,
             )
         )
 
+    # Security hardening steps (run AFTER package installs so fail2ban/firejail/ufw exist!)
+    for ctrl in CONTROLS:
+        if not enabled_controls.get(ctrl.id, False):
+            continue
+        steps.extend(_security_steps(ctrl.id, snapshot))
+
     if choices.power == PowerProfile.BATTERY and not snapshot.battery.present:
-        warnings.append("Profilo batteria su macchina senza batteria: verrà applicato solo il governor powersave.")
+        warnings.append(
+            "Profilo batteria su macchina senza batteria: verrà applicato solo il governor powersave."
+        )
 
     if RoleId.CYBER in choices.roles:
         warnings.append(
@@ -285,15 +378,14 @@ def _install_raw(primary: ManagerKind | None, name: str) -> tuple[str, ...]:
     if primary is None:
         return ()
     from tessera.pkg.resolve import _native_install
-    from tessera.models import DistroFamily
 
     try:
         return _native_install(primary, name, DistroFamily.UNKNOWN)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return ()
 
 
-def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) -> list[PlanStep]:
+def _security_steps(cid: str, snapshot: HardwareSnapshot) -> list[PlanStep]:
     steps: list[PlanStep] = []
     skip = "container" if snapshot.virt.is_container else None
 
@@ -308,10 +400,10 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 reversible=True,
                 risk="medium",
                 skip_if=skip,
-                notes="Preferisce ufw, poi firewalld, poi nft. Non flusha tabelle docker/cni se trovate.",
+                notes="Preferisce ufw, poi firewalld, poi nft. Preserva traffico forward docker/cni.",
             )
         )
-    if cid == "firewall_allow_ssh":
+    elif cid == "firewall_allow_ssh":
         steps.append(
             PlanStep(
                 id=_sid("fw-ssh"),
@@ -324,11 +416,11 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 skip_if=skip,
             )
         )
-    if cid == "unattended_updates":
+    elif cid == "unattended_updates":
         steps.append(
             PlanStep(
                 id=_sid("unatt"),
-                title="Abilita aggiornamenti di sicurezza automatici (se il distro li offre)",
+                title="Abilita aggiornamenti di sicurezza automatici",
                 kind="package",
                 command=("tessera-internal", "unattended"),
                 privileged=True,
@@ -336,11 +428,11 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 risk="low",
             )
         )
-    if cid == "pwquality":
+    elif cid == "pwquality":
         steps.append(
             PlanStep(
                 id=_sid("pwq"),
-                title="Installa e configura libpwquality (minlen=12)",
+                title="Configura libpwquality (minlen=12, minclass=3)",
                 kind="file",
                 command=("tessera-internal", "pwquality"),
                 privileged=True,
@@ -348,8 +440,7 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 risk="low",
             )
         )
-    if cid == "password_store":
-        # actual keepassxc package is selected in the catalog if daily/privacy; still add pass
+    elif cid == "password_store":
         steps.append(
             PlanStep(
                 id=_sid("pstore"),
@@ -359,10 +450,10 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 privileged=False,
                 reversible=True,
                 risk="low",
-                notes="Se non l'hai spuntato in Strumenti, aggiungilo: keepassxc.",
+                notes="Se non selezionato in Strumenti, aggiungi keepassxc.",
             )
         )
-    if cid == "kernel_sysctl":
+    elif cid == "kernel_sysctl":
         steps.append(
             PlanStep(
                 id=_sid("sysctl"),
@@ -375,7 +466,7 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 skip_if=skip,
             )
         )
-    if cid == "apparmor":
+    elif cid == "apparmor":
         steps.append(
             PlanStep(
                 id=_sid("aa"),
@@ -388,11 +479,11 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 skip_if=skip,
             )
         )
-    if cid == "fail2ban":
+    elif cid == "fail2ban":
         steps.append(
             PlanStep(
                 id=_sid("f2b"),
-                title="fail2ban con jail sshd",
+                title="Configura fail2ban con jail sshd (90-tessera-sshd.local)",
                 kind="service",
                 command=("tessera-internal", "fail2ban"),
                 privileged=True,
@@ -401,7 +492,7 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 skip_if=skip,
             )
         )
-    if cid == "ssh_hardening":
+    elif cid == "ssh_hardening":
         steps.append(
             PlanStep(
                 id=_sid("ssh"),
@@ -411,15 +502,18 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 privileged=True,
                 reversible=True,
                 risk="high",
-                notes="Applicato solo se /etc/ssh/sshd_config esiste e una chiave è in ~/.ssh o /root/.ssh.",
+                notes=(
+                    "Applicato solo se /etc/ssh/sshd_config esiste, authorized_keys è valido "
+                    "e sshd -t passa."
+                ),
                 skip_if=skip,
             )
         )
-    if cid == "usbguard":
+    elif cid == "usbguard":
         steps.append(
             PlanStep(
                 id=_sid("usb"),
-                title="usbguard: genera policy dai device attuali",
+                title="usbguard: genera policy dai device attuali (0600)",
                 kind="service",
                 command=("tessera-internal", "usbguard"),
                 privileged=True,
@@ -428,7 +522,7 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 skip_if=skip,
             )
         )
-    if cid == "auditd":
+    elif cid == "auditd":
         steps.append(
             PlanStep(
                 id=_sid("audit"),
@@ -441,7 +535,7 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 skip_if=skip,
             )
         )
-    if cid == "coredump_off":
+    elif cid == "coredump_off":
         steps.append(
             PlanStep(
                 id=_sid("core"),
@@ -453,7 +547,7 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 risk="low",
             )
         )
-    if cid == "mac_random":
+    elif cid == "mac_random":
         steps.append(
             PlanStep(
                 id=_sid("mac"),
@@ -465,7 +559,7 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 risk="low",
             )
         )
-    if cid == "dns_stub_privacy":
+    elif cid == "dns_stub_privacy":
         steps.append(
             PlanStep(
                 id=_sid("dns"),
@@ -478,11 +572,14 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 skip_if=skip,
             )
         )
-    if cid == "luks_check":
+    elif cid == "luks_check":
         msg = (
             "Root risulta cifrato (LUKS/dm-crypt)."
             if snapshot.storage.root_encrypted
-            else "Root NON cifrato. Tessera NON formatta. Per LUKS serve una reinstallazione o un migrate manuale documentato da cryptsetup."
+            else (
+                "Root NON cifrato. Tessera NON formatta. Per LUKS serve una reinstallazione "
+                "o un migrate manuale documentato da cryptsetup."
+            )
         )
         steps.append(
             PlanStep(
@@ -495,7 +592,7 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 risk="low",
             )
         )
-    if cid == "securetty_umask":
+    elif cid == "securetty_umask":
         steps.append(
             PlanStep(
                 id=_sid("umask"),
@@ -507,12 +604,12 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                 risk="low",
             )
         )
-    if cid == "tmp_tmpfs":
+    elif cid == "tmp_tmpfs":
         if snapshot.memory.total_gib >= 8:
             steps.append(
                 PlanStep(
                     id=_sid("tmp"),
-                    title="fstab drop-in: tmpfs su /tmp",
+                    title="Abilita tmpfs su /tmp (tmp.mount o /etc/fstab)",
                     kind="file",
                     command=("tessera-internal", "tmpfs"),
                     privileged=True,
@@ -521,57 +618,68 @@ def _security_steps(cid: str, snapshot: HardwareSnapshot, choices: UserChoices) 
                     skip_if=skip,
                 )
             )
-    if cid == "firejail":
+    elif cid == "firejail":
         steps.append(
             PlanStep(
                 id=_sid("fj"),
-                title="Installa firejail (profili upstream)",
-                kind="package",
+                title="Verifica installazione firejail",
+                kind="info",
                 command=("tessera-internal", "firejail"),
-                privileged=True,
+                privileged=False,
                 reversible=True,
-                risk="medium",
+                risk="low",
             )
         )
     return steps
 
 
 def plan_to_script(plan: ApplyPlan, *, dry_run: bool) -> str:
+    """Export a syntactically safe, shlex-quoted Bash script (verified against bash -n)."""
+    safe_host = plan.hostname.replace("\n", " ")
+    safe_distro = plan.distro.replace("\n", " ")
     lines = [
         "#!/usr/bin/env bash",
         "# Generated by Tessera. Review before running.",
         "set -euo pipefail",
-        f"# host={plan.hostname} distro={plan.distro} journal={plan.journal_id} dry={dry_run}",
+        f"# host={safe_host} distro={safe_distro} journal={plan.journal_id} dry={dry_run}",
+        f"export TESSERA_JOURNAL_ID={_bash_quote(plan.journal_id)}",
         "",
-        "log() { printf '%s %s\\n' \"$(date -Is)\" \"$*\"; }",
+        'log() { printf \'%s %s\\n\' "$(date -Is)" "$*"; }',
+        "run_as_operator() {",
+        '  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then',
+        '    sudo -u "$SUDO_USER" -- "$@"',
+        "  else",
+        '    "$@"',
+        "  fi",
+        "}",
         "",
     ]
     for w in plan.warnings:
         lines.append(f"# WARN: {w.replace(chr(10), ' ')}")
     lines.append("")
+    total = len(plan.steps)
     for i, step in enumerate(plan.steps, 1):
-        quoted = " ".join(_bash_quote(p) for p in step.command)
-        lines.append(f"log '[{i}/{len(plan.steps)}] {step.title}'")
+        quoted_cmd = " ".join(_bash_quote(p) for p in step.command)
+        lines.append(f"log {_bash_quote(f'[{i}/{total}] {step.title}')}")
         if step.command == ("true",) or step.kind == "info":
-            lines.append(f"log 'info: {step.notes or step.title}'")
+            info_msg = f"info: {step.notes or step.title}"
+            lines.append(f"log {_bash_quote(info_msg)}")
         elif step.command[0] == "tessera-internal":
-            lines.append(f"# internal:{' '.join(step.command[1:])}")
-            lines.append(f"tessera apply-internal {' '.join(_bash_quote(p) for p in step.command[1:])} "
-                         + ("--dry-run" if dry_run else ""))
+            internal_args = " ".join(_bash_quote(p) for p in step.command[1:])
+            dry_flag = " --dry-run" if dry_run else ""
+            lines.append(f"tessera apply-internal {internal_args}{dry_flag}")
         elif dry_run:
-            lines.append(f"log 'DRY {quoted}'")
+            lines.append(f"log {_bash_quote(f'DRY {quoted_cmd}')}")
+        elif step.run_as_user:
+            lines.append(f"run_as_operator {quoted_cmd}")
         else:
-            lines.append(quoted)
+            lines.append(quoted_cmd)
         lines.append("")
     return "\n".join(lines) + "\n"
 
 
 def _bash_quote(part: str) -> str:
-    if not part:
-        return "''"
-    if all(c.isalnum() or c in "-_./:=@" for c in part):
-        return part
-    return "'" + part.replace("'", "'\"'\"'") + "'"
+    return shlex.quote(part)
 
 
 def plan_json(plan: ApplyPlan) -> str:
@@ -591,6 +699,7 @@ def plan_json(plan: ApplyPlan) -> str:
                 "risk": s.risk,
                 "notes": s.notes,
                 "skip_if": s.skip_if,
+                "run_as_user": s.run_as_user,
             }
             for s in plan.steps
         ],

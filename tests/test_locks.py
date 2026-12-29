@@ -1,6 +1,4 @@
-from pathlib import Path
-
-from tessera.detect.managers import _inode_held, _locked
+from tessera.detect.managers import _inode_held
 from tessera.models import ManagerKind
 
 

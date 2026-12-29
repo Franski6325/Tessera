@@ -1,14 +1,43 @@
-"""CPU from /proc/cpuinfo and /sys/devices/system/cpu."""
+"""CPU from /proc/cpuinfo and /sys/devices/system/cpu (including hybrid P/E topology)."""
 
 from __future__ import annotations
 
+import os
 import platform
 import re
+from pathlib import Path
 
 from tessera.detect._io import list_dir, note, read_int, read_text
 from tessera.models import CpuInfo, ProbeNote
 
 _VIRT_FLAGS = ("vmx", "svm", "hypervisor")
+
+
+def _sysfs_physical_cores(cpu_root: Path = Path("/sys/devices/system/cpu")) -> int | None:
+    seen: set[tuple[str, str]] = set()
+    for cpu in list_dir(cpu_root):
+        if not (cpu.name.startswith("cpu") and cpu.name[3:].isdigit()):
+            continue
+        pkg = read_text(cpu / "topology" / "physical_package_id", default=None)
+        core_list = read_text(cpu / "topology" / "core_cpus_list", default=None) or read_text(
+            cpu / "topology" / "thread_siblings_list", default=None
+        )
+        if pkg is not None and core_list is not None:
+            seen.add((pkg, core_list))
+    return len(seen) if seen else None
+
+
+def _max_cpufreq_mhz(cpu_root: Path = Path("/sys/devices/system/cpu")) -> float | None:
+    best_khz = 0
+    for cpu in list_dir(cpu_root):
+        if not (cpu.name.startswith("cpu") and cpu.name[3:].isdigit()):
+            continue
+        khz = read_int(cpu / "cpufreq" / "cpuinfo_max_freq") or read_int(
+            cpu / "cpufreq" / "scaling_max_freq"
+        )
+        if khz and khz > best_khz:
+            best_khz = khz
+    return best_khz / 1000.0 if best_khz > 0 else None
 
 
 def detect_cpu() -> CpuInfo:
@@ -25,14 +54,19 @@ def detect_cpu() -> CpuInfo:
             k, v = line.split(":", 1)
             fields[k.strip().lower()] = v.strip()
 
-    model = fields.get("model name") or fields.get("cpu") or fields.get("hardware") or platform.processor() or "sconosciuto"
+    model = (
+        fields.get("model name")
+        or fields.get("cpu")
+        or fields.get("hardware")
+        or platform.processor()
+        or "sconosciuto"
+    )
     vendor = fields.get("vendor_id") or fields.get("cpu implementer") or "unknown"
     flags_raw = fields.get("flags") or fields.get("features") or ""
     flags = tuple(sorted(set(flags_raw.split())))
     virt = tuple(f for f in _VIRT_FLAGS if f in flags)
 
     logical = 0
-    phys_ids: set[str] = set()
     core_ids: set[tuple[str, str]] = set()
     for block in blocks:
         local: dict[str, str] = {}
@@ -45,31 +79,36 @@ def detect_cpu() -> CpuInfo:
             logical += 1
         phys = local.get("physical id", "0")
         core = local.get("core id", local.get("processor", "0"))
-        phys_ids.add(phys)
         core_ids.add((phys, core))
 
     if logical == 0:
         online = read_text("/sys/devices/system/cpu/online", default="0") or "0"
         logical = _parse_cpu_range(online)
         if logical == 0:
-            logical = len([p for p in list_dir("/sys/devices/system/cpu") if p.name.startswith("cpu") and p.name[3:].isdigit()])
+            logical = len(
+                [
+                    p
+                    for p in list_dir("/sys/devices/system/cpu")
+                    if p.name.startswith("cpu") and p.name[3:].isdigit()
+                ]
+            )
         if logical == 0:
             logical = os_cpu_count()
             notes.append(note("cpu.fallback", "Conteggio core da os.cpu_count().", "info"))
 
-    physical = len(core_ids) if core_ids else max(1, logical)
-    tpc = max(1, logical // physical) if physical else 1
+    sysfs_phys = _sysfs_physical_cores()
+    physical = sysfs_phys if sysfs_phys else (len(core_ids) if core_ids else max(1, logical))
+    physical = min(physical, logical) if logical > 0 else max(1, physical)
+    tpc = max(1, round(logical / physical)) if physical else 1
 
-    max_mhz = None
-    mhz_text = fields.get("cpu mhz")
-    if mhz_text:
-        try:
-            max_mhz = float(mhz_text)
-        except ValueError:
-            max_mhz = None
-    freq = read_int("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
-    if freq:
-        max_mhz = freq / 1000.0
+    max_mhz: float | None = _max_cpufreq_mhz()
+    if max_mhz is None:
+        mhz_text = fields.get("cpu mhz")
+        if mhz_text:
+            try:
+                max_mhz = float(mhz_text)
+            except ValueError:
+                max_mhz = None
 
     arch = platform.machine() or "unknown"
     return CpuInfo(
@@ -108,6 +147,4 @@ def _parse_cpu_range(spec: str) -> int:
 
 
 def os_cpu_count() -> int:
-    import os
-
     return os.cpu_count() or 1

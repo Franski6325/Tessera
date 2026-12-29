@@ -1,0 +1,205 @@
+/* Tessera TUI stylesheet — original dark mosaic palette, high-contrast keyboard focus */
+
+Screen {
+    background: #0c1117;
+    color: #d7e0ea;
+}
+
+#chrome {
+    height: 100%;
+}
+
+#rail {
+    width: 22;
+    background: #101820;
+    border-right: tall #1e2a38;
+    padding: 1 0;
+    color: #9aabba;
+}
+
+#rail-brand {
+    padding: 0 1 1 1;
+}
+
+#rail-help {
+    padding: 1 1 0 1;
+}
+
+.rail-btn {
+    width: 100%;
+    height: 1;
+    min-height: 1;
+    border: none;
+    background: transparent;
+    color: #7d8b99;
+    text-align: left;
+    padding: 0 1;
+}
+
+.rail-btn:hover {
+    color: #d7e0ea;
+    background: #1a2834;
+}
+
+.rail-active {
+    background: #7ee0c6;
+    color: #0c1117;
+    text-style: bold;
+}
+
+#main {
+    width: 1fr;
+    height: 1fr;
+}
+
+#topbar {
+    height: 4;
+    padding: 0 2;
+    background: #101820;
+    border-bottom: tall #1e2a38;
+    content-align: left middle;
+}
+
+#status {
+    height: 1;
+    padding: 0 2;
+    background: #101820;
+    color: #9aabba;
+    border-top: tall #1e2a38;
+}
+
+#body {
+    padding: 1 2;
+    height: 1fr;
+}
+
+.action-row {
+    height: auto;
+    margin-top: 1;
+    margin-bottom: 1;
+}
+
+.action-row Button {
+    margin-right: 1;
+}
+
+#pkg-filter {
+    margin-top: 1;
+    margin-bottom: 1;
+    background: #141b24;
+    border: tall #1e2a38;
+    color: #d7e0ea;
+}
+
+#pkg-filter:focus {
+    border: tall #7ee0c6;
+}
+
+#pkg-list-box {
+    height: auto;
+}
+
+#apply-log {
+    height: 1fr;
+    min-height: 10;
+    background: #141b24;
+    border: tall #1e2a38;
+    padding: 0 1;
+    margin-top: 1;
+}
+
+Button {
+    background: #1a2834;
+    color: #d7e0ea;
+    border: none;
+    height: 3;
+}
+
+Button:focus {
+    text-style: bold underline;
+}
+
+Button.-primary {
+    background: #7ee0c6;
+    color: #0c1117;
+    text-style: bold;
+}
+
+Button.-danger {
+    background: #ef6f6c;
+    color: #0c1117;
+    text-style: bold;
+}
+
+OptionList {
+    background: #141b24;
+    border: tall #1e2a38;
+    height: auto;
+    max-height: 10;
+    margin-top: 1;
+    margin-bottom: 1;
+}
+
+OptionList:focus {
+    border: tall #7ee0c6;
+}
+
+Checkbox {
+    background: #141b24;
+    padding: 0 1;
+    margin-bottom: 0;
+}
+
+Checkbox:focus {
+    background: #1a2834;
+}
+
+.modal-overlay {
+    align: center middle;
+    background: #0c1117 75%;
+}
+
+#palette {
+    width: 72;
+    max-width: 90%;
+    height: 22;
+    max-height: 85%;
+    background: #141b24;
+    border: tall #7ee0c6;
+    padding: 1 1;
+}
+
+#palette-title {
+    text-style: bold;
+    color: #7ee0c6;
+}
+
+#help-box {
+    width: 78;
+    max-width: 92%;
+    height: auto;
+    max-height: 26;
+    background: #141b24;
+    border: tall #e2b36a;
+    padding: 1 2;
+}
+
+#confirm-box {
+    width: 74;
+    max-width: 92%;
+    height: auto;
+    background: #141b24;
+    border: tall #ef6f6c;
+    padding: 1 2;
+}
+
+#confirm-title {
+    text-style: bold;
+    color: #ef6f6c;
+    padding-bottom: 1;
+}
+
+Footer {
+    background: #101820;
+    color: #7d8b99;
+}

@@ -1,4 +1,4 @@
-"""Discover native package managers, AUR helpers, locks, extra repos."""
+"""Discover native package managers, AUR helpers, locks, and active extra repos."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _version(binary: str, args: list[str] | None = None) -> str | None:
 def _inode_held(path: Path) -> bool:
     """True only if /proc/locks shows an advisory lock on this inode.
 
-    Debian/Ubuntu always *create* /var/lib/dpkg/lock-frontend; existence ≠ busy.
+    Debian/Ubuntu always *create* /var/lib/dpkg/lock-frontend; existence != busy.
     pacman instead creates db.lck only while running — we still consult /proc/locks
     so a leftover empty file does not block Tessera.
     """
@@ -52,17 +52,14 @@ def _inode_held(path: Path) -> bool:
     except OSError:
         return False
     locks = read_text("/proc/locks", default="") or ""
-    token = f":{st.st_ino} "
-    token2 = f":{st.st_ino}\n"
+    suffix = f":{st.st_ino}"
     for line in locks.splitlines():
         # "1: POSIX  ADVISORY  WRITE  123  00:00:45678 0 EOF"
-        if f":{st.st_ino} " in f"{line} " or line.endswith(f":{st.st_ino}"):
+        if f"{suffix} " in f"{line} " or line.endswith(suffix):
             return True
-        parts = line.split()
-        for part in parts:
-            if part.endswith(f":{st.st_ino}"):
+        for part in line.split():
+            if part.endswith(suffix):
                 return True
-    del token, token2
     return False
 
 
@@ -94,85 +91,89 @@ def _locked(kind: ManagerKind) -> tuple[bool, str | None]:
     return False, None
 
 
-def _extra_repos(kind: ManagerKind) -> tuple[str, ...]:
-    found: list[str] = []
-    if kind in {ManagerKind.PACMAN, ManagerKind.YAY, ManagerKind.PARU}:
-        pacman_conf = read_text("/etc/pacman.conf", default="") or ""
-        if "[blackarch]" in pacman_conf:
-            found.append("blackarch")
-        if "[multilib]" in pacman_conf and not _section_commented(pacman_conf, "multilib"):
-            found.append("multilib")
-        if "[extra]" in pacman_conf:
-            found.append("extra")
-        if "[chaotic-aur]" in pacman_conf:
-            found.append("chaotic-aur")
-    if kind in {ManagerKind.APT, ManagerKind.NALA}:
-        sources = []
-        sources.append(read_text("/etc/apt/sources.list", default="") or "")
-        src_dir = Path("/etc/apt/sources.list.d")
-        if src_dir.is_dir():
-            for item in src_dir.iterdir():
-                if item.suffix in {".list", ".sources"}:
-                    sources.append(read_text(item, default="") or "")
-        blob = "\n".join(sources).lower()
-        if "kali" in blob:
-            found.append("kali")
-        if "debian" in blob:
-            found.append("debian")
-        if "ubuntu" in blob:
-            found.append("ubuntu")
-        if "flathub" in blob:
-            found.append("flathub-apt")
-    return tuple(dict.fromkeys(found))
-
-
-def _section_commented(conf: str, name: str) -> bool:
+def _pacman_section_enabled(conf: str, name: str) -> bool:
+    """Return True only if an uncommented `[name]` section header exists in pacman.conf."""
+    target = f"[{name}]"
     for line in conf.splitlines():
-        if line.strip().startswith(f"[{name}]"):
-            return False
-        if line.strip().startswith(f"#[ {name}") or line.strip().startswith(f"#[{name}]"):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped == target:
             return True
     return False
 
 
+def _section_commented(conf: str, name: str) -> bool:
+    """Backward-compatible helper: True when section is absent or commented out."""
+    return not _pacman_section_enabled(conf, name)
+
+
+def _extra_repos(kind: ManagerKind) -> tuple[str, ...]:
+    found: list[str] = []
+    if kind in {ManagerKind.PACMAN, ManagerKind.YAY, ManagerKind.PARU}:
+        pacman_conf = read_text("/etc/pacman.conf", default="") or ""
+        for section in ("blackarch", "multilib", "extra", "chaotic-aur"):
+            if _pacman_section_enabled(pacman_conf, section):
+                found.append(section)
+    if kind in {ManagerKind.APT, ManagerKind.NALA}:
+        sources = [read_text("/etc/apt/sources.list", default="") or ""]
+        src_dir = Path("/etc/apt/sources.list.d")
+        if src_dir.is_dir():
+            for item in sorted(src_dir.iterdir()):
+                if item.suffix in {".list", ".sources"}:
+                    sources.append(read_text(item, default="") or "")
+        active_lines = [
+            line.lower()
+            for blob_part in sources
+            for line in blob_part.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        blob = "\n".join(active_lines)
+        for token, label in (
+            ("kali", "kali"),
+            ("debian", "debian"),
+            ("ubuntu", "ubuntu"),
+            ("flathub", "flathub-apt"),
+        ):
+            if token in blob:
+                found.append(label)
+    return tuple(dict.fromkeys(found))
+
+
 def detect_managers(family: DistroFamily) -> tuple[ManagerStatus, ...]:
-    notes_global: list[ProbeNote] = []
     results: list[ManagerStatus] = []
     native_kinds = _NATIVE.get(family, ())
 
-    specs: list[tuple[ManagerKind, str, bool, bool, list[str] | None]] = [
-        (ManagerKind.APT, "apt-get", True, False, ["--version"]),
-        (ManagerKind.NALA, "nala", False, True, ["--version"]),
-        (ManagerKind.PACMAN, "pacman", True, False, ["--version"]),
-        (ManagerKind.YAY, "yay", False, True, ["--version"]),
-        (ManagerKind.PARU, "paru", False, True, ["--version"]),
-        (ManagerKind.DNF, "dnf", True, False, ["--version"]),
-        (ManagerKind.YUM, "yum", True, False, ["--version"]),
-        (ManagerKind.ZYPPER, "zypper", True, False, ["--version"]),
-        (ManagerKind.APK, "apk", True, False, ["--version"]),
-        (ManagerKind.XBPS, "xbps-install", True, False, ["--version"]),
-        (ManagerKind.EMERGE, "emerge", True, False, ["--version"]),
-        (ManagerKind.NIX, "nix-env", True, False, ["--version"]),
-        (ManagerKind.FLATPAK, "flatpak", False, True, ["--version"]),
-        (ManagerKind.SNAP, "snap", False, True, ["--version"]),
-        (ManagerKind.PIPX, "pipx", False, True, ["--version"]),
+    specs: list[tuple[ManagerKind, str, bool, list[str] | None]] = [
+        (ManagerKind.APT, "apt-get", False, ["--version"]),
+        (ManagerKind.NALA, "nala", True, ["--version"]),
+        (ManagerKind.PACMAN, "pacman", False, ["--version"]),
+        (ManagerKind.YAY, "yay", True, ["--version"]),
+        (ManagerKind.PARU, "paru", True, ["--version"]),
+        (ManagerKind.DNF, "dnf", False, ["--version"]),
+        (ManagerKind.YUM, "yum", False, ["--version"]),
+        (ManagerKind.ZYPPER, "zypper", False, ["--version"]),
+        (ManagerKind.APK, "apk", False, ["--version"]),
+        (ManagerKind.XBPS, "xbps-install", False, ["--version"]),
+        (ManagerKind.EMERGE, "emerge", False, ["--version"]),
+        (ManagerKind.NIX, "nix-env", False, ["--version"]),
+        (ManagerKind.FLATPAK, "flatpak", True, ["--version"]),
+        (ManagerKind.SNAP, "snap", True, ["--version"]),
+        (ManagerKind.PIPX, "pipx", True, ["--version"]),
     ]
 
-    present_native = False
-    for kind, binary, _can_native, helper, args in specs:
+    for kind, binary, helper, args in specs:
         version = _version(binary, args)
         present = version is not None or bool(which(binary))
         native = kind in native_kinds and present
-        if native:
-            present_native = True
         locked, lock_reason = _locked(kind) if present and not helper else (False, None)
         extra = _extra_repos(kind) if present else ()
         item_notes: list[ProbeNote] = []
-        if kind == ManagerKind.YAY and present:
+        if kind in {ManagerKind.YAY, ManagerKind.PARU} and present:
             item_notes.append(
                 note(
-                    "mgr.yay",
-                    "yay è un helper AUR: usa pacman per i repo ufficiali e l'AUR per il resto. "
+                    f"mgr.{kind.value}",
+                    f"{kind.value} è un helper AUR: usa pacman per i repo ufficiali e l'AUR per il resto. "
                     "Non sostituisce pacman e non contiene 'tutti' i pacchetti cyber/developer: "
                     "dipende da extra/multilib, BlackArch e da ciò che esiste in AUR.",
                     "info",
@@ -196,17 +197,6 @@ def detect_managers(family: DistroFamily) -> tuple[ManagerStatus, ...]:
             )
         )
 
-    if not present_native and family != DistroFamily.UNKNOWN:
-        notes_global.append(
-            note(
-                "mgr.native_missing",
-                "Il gestore nativo della distro non risulta nel PATH. "
-                "Tessera può solo pianificare, non applicare pacchetti.",
-                "error",
-            )
-        )
-    # attach global notes onto a synthetic unknown if needed — callers merge snapshot.notes
-    del notes_global
     return tuple(results)
 
 

@@ -1,132 +1,107 @@
 # Tessera
 
-TUI e CLI per **profilare l’hardware** di una macchina Linux open source, **scegliere ruoli combinabili**, **definire il livello di sicurezza** e **installare solo gli strumenti che vuoi** — con il gestore pacchetti della distro.
+TUI e CLI originali per **profilare l’hardware** di una macchina Linux open source, **eseguire un audit di sicurezza read-only**, **scegliere ruoli combinabili**, **applicare hardening reversibile con rollback** e **installare solo gli strumenti che vuoi** — tramite il gestore pacchetti della tua distro.
 
-Tessera è originale. La navigazione è tastiera-first (j/k, tab, palette `ctrl+p`, passi `n`/`p`), con chrome a mosaico pensato per sessioni lunghe. Non è un fork e non contiene codice di altri prodotti.
+Tessera è 100% originale (licenza MIT). La navigazione è tastiera-first (`j`/`k`, `tab`, palette `ctrl+p`, passi `n`/`p`), con chrome a mosaico pensato per sessioni lunghe e cambio lingua live IT/EN. Non è un fork e non contiene codice copiato da altri prodotti.
 
-Funziona su **EndeavourOS, Arch, Ubuntu, Debian, Kali, Fedora, openSUSE, Alpine, Void** e famiglie vicine. Dove un nodo `/sys` manca (VM, container, live USB, permessi DMI) il probe continua e annota il buco invece di crashare.
+Funziona su **EndeavourOS, Arch, Ubuntu, Debian, Kali, Fedora, RHEL/Rocky/Alma, openSUSE, Alpine, Void, Gentoo, NixOS** e famiglie vicine. Dove un nodo `/sys` manca (VM, container, live USB, permessi DMI) il probe continua e annota il buco invece di crashare.
 
 ## Cosa fa
 
-1. **Hardware** — CPU, RAM, GPU (PCI/DRM), dischi e LUKS, rete, batteria, DMI, USB, audio, termiche, virtualizzazione/container/WSL/live.
-2. **Profilo energetico deterministico** — stesso snapshot ⇒ stessa raccomandazione: `performance`, `balanced`, `battery`, `quiet`, `server`. Puoi sovrascriverla.
-3. **Ruoli combinabili** — `cyber` (lab autorizzato), `developer`, `ops`, `data`, `creative`, `daily`, `privacy`, `server`. Cyber + developer è una scelta di primo livello.
-4. **Sicurezza a livelli**, tutti modificabili:
+1. **Hardware** — CPU (inclusa topologia hybrid P/E via sysfs), RAM, GPU (PCI/DRM con risoluzione nomi da `pci.ids` locale e distinzione accurata iGPU/dGPU), dischi e LUKS root reale, rete (IPv6 normalizzato senza duplicati), batteria (filtra periferiche HID come mouse wireless), DMI/devicetree, USB, audio, termiche, virtualizzazione/container/WSL/live.
+2. **Audit di postura sicurezza (read-only)** — `tessera audit` assegna un punteggio 0–100 (grado `A+`–`F`) verificando LUKS, firewall attivo, AppArmor/SELinux, sysctl kernel/rete/fs, configurazione SSH e igiene locale, senza modificare nulla.
+3. **Profilo energetico deterministico** — stesso snapshot ⇒ stessa raccomandazione: `performance`, `balanced`, `battery`, `quiet`, `server`. Abilita anche i servizi reali (`tlp`, `tuned`, `thermald`, SATA ALPM) invece di soli suggerimenti.
+4. **Ruoli combinabili** — `cyber` (lab autorizzato), `developer`, `ops`, `data`, `creative`, `daily`, `privacy`, `server`. `cyber + developer` è una scelta di primo livello.
+5. **Sicurezza a livelli**, tutti modificabili e con **backup + rollback**:
    - *rilassato* · *standard* · *rafforzato* · *fortezza* · *personalizzato*
-   - firewall (ufw / firewalld / nft, senza flush delle tabelle docker/cni)
-   - sysctl di hardening, AppArmor (non tocca SELinux enforcing)
-   - politica password PAM, KeePassXC/pass (Tessera **non** vede i segreti)
-   - SSH ristretto **solo se** hai già una chiave
-   - USBGuard in fortezza, con policy generata dai device già collegati
+   - firewall (`ufw` / `firewalld` / `nft`, validato con `nft -c -f` e preservando il forwarding Docker/CNI/libvirt)
+   - sysctl di hardening, AppArmor (non tocca SELinux enforcing), fail2ban con drop-in `90-tessera-sshd.local`
+   - politica password PAM (`pwquality`), KeePassXC/pass (Tessera **non** vede i segreti)
+   - SSH ristretto **solo se** esiste un `authorized_keys` valido (controllando anche `$SUDO_USER`) e dopo verifica `sshd -t`
+   - USBGuard in fortezza con permessi `0600` e blocco di sicurezza se la policy generata è vuota (evita lockout tastiera/mouse)
+   - `/tmp` su `tmpfs` tramite `tmp.mount` systemd o `/etc/fstab` idempotente
    - **LUKS: verifica, non formatta**. Cifrare un root già in uso è un migrate manuale; Tessera lo spiega e si ferma.
-5. **Catalogo strumenti** filtrato dai ruoli, con nomi per famiglia di distro, fallback AUR / BlackArch (opt-in) / Flathub / pipx.
-6. **Gestori pacchetti** — usa quello nativo. Se un tool non c’è (tipico: AUR incompleto, niente BlackArch), *chiede* se aggiungere un extra. Dismettere yay/paru/nala rimuove **solo l’helper** (`pacman -R`, mai `-Rns`): i pacchetti già installati e i loro dati restano.
+6. **Catalogo strumenti e gestori pacchetti** — filtrabile in tempo reale nella TUI, con badge di stato (`[installato]`, `[AUR]`, `[BlackArch]`, `[Flatpak]`, `[pesante]`, `[n/d]`). Previene partial upgrade su Arch (`pacman -Syu` atomico), esegue `yay`/`paru`/`pipx` come utente non-root (`$SUDO_USER`), e dismette solo l’helper (`pacman -R`, mai `-Rns`).
+7. **Profili riutilizzabili & Diff** — salva blueprint in `~/.config/tessera/profiles/*.json` (`tessera profile save`) e confronta due snapshot hardware (`tessera diff old.json new.json`).
 
-### Su yay, paru e «tutti i pacchetti cyber/developer»
+## Legalità e Sicurezza
 
-yay e paru **non sono un repository**. Sono frontend di **pacman** + **AUR**.
-
-- I repo ufficiali Arch (`core`/`extra`/`multilib`) coprono una parte dello stack developer, non un distro da pentest.
-- Una workstation cyber su Arch di solito abilita **BlackArch** (scelta esplicita, strap ufficiale dal loro sito, con verifica HTTPS/GPG — Tessera non scarica strap da mirror a caso).
-- Ciò che manca ancora può stare in AUR, su Flathub, o non esistere come pacchetto: Tessera marca la voce `NON installabile` invece di inventare un `curl | sh`.
-
-## Legalità
-
-Il ruolo **cyber** installa strumenti da repository ufficiali (nmap, wireshark, sqlmap, hashcat, framework di assessment, …) pensati per **laboratori e perimetri con autorizzazione scritta**. Usarli contro sistemi o reti senza permesso è illecito. Tessera non include exploit scritti da noi, non automatizza accessi, non elude protezioni di terzi.
+Il ruolo **cyber** installa strumenti da repository ufficiali (`nmap`, `wireshark`, `sqlmap`, `hashcat`, …) pensati esclusivamente per **laboratori e perimetri con autorizzazione scritta**. Usarli contro sistemi o reti senza permesso è illecito. Tessera non include exploit, non invia telemetria e non scarica script non verificati (`curl | sh`). Vedi [SECURITY.md](SECURITY.md).
 
 ## Installazione
 
-Python 3.11+.
-
-### EndeavourOS (e Arch)
-
-EndeavourOS usa `pacman` (e spesso `yay`). Clona il repo, crea il venv, lancia la TUI.
+Richiede **Python 3.11+**.
 
 ```bash
-# Origin CLI (Linux nativo)
-curl -fsSL https://downloads.cursor.com/origin/install.sh | sh
-origin auth login
-origin repo clone francesco-tannoia/linux-config-optimizer
-cd linux-config-optimizer
-```
+git clone https://github.com/Franski6325/Tessera.git
+cd Tessera
 
-Se `origin` non viene trovato:
+# Con uv (consigliato)
+uv sync --extra dev
+uv run tessera
 
-```bash
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-Poi Python e Tessera:
-
-```bash
-sudo pacman -S --needed python python-pip git
-# opzionale, più veloce di pip:
-# curl -LsSf https://astral.sh/uv/install.sh | sh
-# source ~/.bashrc
-# uv sync
-# uv run tessera
-
-python -m venv .venv
+# Oppure con venv standard
+python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
+pip install -e ".[dev]"
 tessera
 ```
 
-Repository: https://cursor.com/codebase/francesco-tannoia/linux-config-optimizer (privato; visibilità dalle impostazioni della pagina). Docs Origin: https://cursor.com/docs/origin/cli
-
-### Altre distro
+Su **EndeavourOS / Arch**:
 
 ```bash
-# dalla root del repo
-uv sync --extra dev
-# oppure
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+sudo pacman -S --needed python git
 ```
 
 ## Uso
 
 ```bash
-tessera                 # TUI
-tessera detect          # hardware in tabella
-tessera detect --json
-tessera recommend
-tessera managers
+tessera                                                # Avvia la TUI interattiva
+tessera --lang en                                      # Avvia la TUI in inglese
+tessera detect                                         # Hardware in tabella
+tessera detect --json | jq .                           # JSON puro su stdout
+tessera audit                                          # Audit postura sicurezza (read-only)
+tessera audit --json                                   # Audit in JSON
+tessera recommend                                      # Profilo energetico/sicurezza consigliato
+tessera managers                                       # Gestori, repo attivi e lock
 tessera plan --roles cyber,developer --security hardened --export
-tessera apply --roles cyber,developer --dry-run
-sudo tessera apply --roles cyber,developer --live --yes   # dopo aver letto il piano
+tessera apply --roles cyber,developer --dry-run        # Simulazione (default)
+sudo tessera apply --roles cyber,developer --live --yes
+tessera rollback --list                                # Elenca backup dei drop-in Tessera
+tessera rollback --dry-run                             # Anteprima rollback file di hardening
+sudo tessera rollback --live --yes                     # Ripristina backup / rimuove drop-in
+tessera profile save cyber-dev --roles cyber,developer --security hardened
+tessera plan --profile cyber-dev                       # Usa un profilo salvato
+tessera diff before.json after.json                    # Confronta due snapshot hardware
 ```
 
-Tasti TUI: `n`/`p` passi, `j`/`k` selezione, `enter` conferma, `ctrl+p` comandi, `r` ri-scan, `?` aiuto, `q` esci.
+**Tasti TUI**: `n`/`p` passi · `j`/`k` selezione · `enter`/`spazio` conferma/toggle · `tab` pannelli · `ctrl+p` comandi (incluso cambio lingua live `lang:it`/`lang:en`) · `r` ri-scan · `?` aiuto · `q` esci.
 
-I piani finiscono in `~/.local/share/tessera/plans/` (script bash revisionabile). I journal in `~/.local/state/tessera/journal/`.
+Percorsi XDG:
+- Profili: `~/.config/tessera/profiles/`
+- Piani esportati (script bash `shlex.quote` + JSON): `~/.local/share/tessera/plans/`
+- Journal ed eventuali backup per rollback: `~/.local/state/tessera/journal/` e `~/.local/state/tessera/backups/`
 
-## Sicurezza del apply
-
-- Default **dry-run**.
-- I passi `tessera-internal` sono idempotenti (file drop-in `90-tessera-*`, facili da cancellare).
-- Il gestore nativo (`apt`, `pacman`, `dnf`, …) è **protetto**: Tessera rifiuta di disinstallarlo.
-- Nessun `dist-upgrade` / `-Syu` distruttivo mascherato da «update».
-- Su live USB e container i passi kernel/firewall vengono saltati o annotati.
-
-## Test
+## Test e qualità del codice
 
 ```bash
-uv run pytest
+uv run --extra dev pytest -v
+ruff check src tests scripts
+uv run --extra dev mypy src
 ```
 
 ## Architettura
 
-```
+```text
 src/tessera/
-  detect/     probe /sys /proc os-release (errori isolati)
-  engine/     scoring deterministico
-  catalog/    ruoli, pacchetti per distro, controlli di sicurezza
-  pkg/        risoluzione gestore, query installed, retire helper
-  apply/      planner + internal hardening + journal
-  tui/        chrome a mosaico
-  cli.py      typer
+  detect/     probe /sys /proc os-release pci.ids (errori isolati)
+  engine/     scoring deterministico, audit postura read-only, diff snapshot
+  catalog/    ruoli, pacchetti per distro, controlli di sicurezza e potenza
+  pkg/        risoluzione gestore, query installed multi-manager, retire helper
+  apply/      planner (shlex-safe), mutazioni atomiche + backup/rollback, journal
+  profiles.py profili workstation JSON validati
+  tui/        chrome a mosaico, styles.tcss, modali di conferma, worker async
+  cli.py      Typer CLI + output JSON puro
 ```
 
-MIT. Vedi `LICENSE`.
+Licenza **MIT** — vedi [LICENSE](LICENSE).
