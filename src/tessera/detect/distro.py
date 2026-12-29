@@ -21,7 +21,8 @@ def _parse_os_release(raw: str) -> dict[str, str]:
 
 
 def _family(os_id: str, id_like: tuple[str, ...]) -> DistroFamily:
-    blob = " ".join((os_id, *id_like)).lower()
+    tokens = [t.lower() for t in (os_id, *id_like) if t]
+    blob = " ".join(tokens)
     mapping = (
         ("kali", DistroFamily.KALI),
         ("ubuntu", DistroFamily.UBUNTU),
@@ -39,6 +40,7 @@ def _family(os_id: str, id_like: tuple[str, ...]) -> DistroFamily:
         ("blackarch", DistroFamily.ARCH),
         ("fedora", DistroFamily.FEDORA),
         ("nobara", DistroFamily.FEDORA),
+        ("bazzite", DistroFamily.FEDORA),
         ("rhel", DistroFamily.RHEL),
         ("rocky", DistroFamily.RHEL),
         ("almalinux", DistroFamily.RHEL),
@@ -82,7 +84,9 @@ def detect_distro() -> DistroInfo:
     if not parsed:
         notes.append(note("distro.missing", "os-release assente: famiglia sconosciuta.", "warning"))
     os_id = (parsed.get("ID") or "unknown").lower()
-    id_like = tuple(part for part in (parsed.get("ID_LIKE") or "").replace(",", " ").split() if part)
+    id_like = tuple(
+        part for part in (parsed.get("ID_LIKE") or "").replace(",", " ").split() if part
+    )
     family = _family(os_id, id_like)
     kernel = platform.release()
     return DistroInfo(

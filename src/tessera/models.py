@@ -1,13 +1,14 @@
-"""Immutable snapshots of the host, the operator's choices, and the resulting plan."""
+"""Immutable snapshots of the host, the operator's choices, audit reports, and the resulting plan."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, is_dataclass
-from enum import Enum
-from typing import Any, Iterable
+from enum import Enum, StrEnum
+from typing import Any
 
 
-class ChassisKind(str, Enum):
+class ChassisKind(StrEnum):
     DESKTOP = "desktop"
     LAPTOP = "laptop"
     CONVERTIBLE = "convertible"
@@ -18,7 +19,7 @@ class ChassisKind(str, Enum):
     UNKNOWN = "unknown"
 
 
-class PowerProfile(str, Enum):
+class PowerProfile(StrEnum):
     PERFORMANCE = "performance"
     BALANCED = "balanced"
     BATTERY = "battery"
@@ -26,7 +27,7 @@ class PowerProfile(str, Enum):
     SERVER = "server"
 
 
-class SecurityLevel(str, Enum):
+class SecurityLevel(StrEnum):
     RELAXED = "relaxed"
     STANDARD = "standard"
     HARDENED = "hardened"
@@ -34,7 +35,7 @@ class SecurityLevel(str, Enum):
     CUSTOM = "custom"
 
 
-class RoleId(str, Enum):
+class RoleId(StrEnum):
     CYBER = "cyber"
     DEVELOPER = "developer"
     OPS = "ops"
@@ -45,7 +46,7 @@ class RoleId(str, Enum):
     SERVER = "server"
 
 
-class DistroFamily(str, Enum):
+class DistroFamily(StrEnum):
     DEBIAN = "debian"
     UBUNTU = "ubuntu"
     KALI = "kali"
@@ -60,7 +61,7 @@ class DistroFamily(str, Enum):
     UNKNOWN = "unknown"
 
 
-class ManagerKind(str, Enum):
+class ManagerKind(StrEnum):
     APT = "apt"
     NALA = "nala"
     PACMAN = "pacman"
@@ -337,6 +338,44 @@ class Recommendation:
 
 
 @dataclass(frozen=True)
+class SecurityCheck:
+    id: str
+    title: str
+    status: str  # pass | warn | fail | skip
+    weight: int
+    detail: str
+    remediation: str = ""
+
+
+@dataclass(frozen=True)
+class AuditReport:
+    hostname: str
+    score: int
+    max_score: int
+    percent: int
+    grade: str
+    checks: tuple[SecurityCheck, ...]
+    collected_at: str = ""
+
+
+@dataclass(frozen=True)
+class DiffChange:
+    field: str
+    before: Any
+    after: Any
+    severity: str = "info"  # info | warning
+
+
+@dataclass(frozen=True)
+class SnapshotDiff:
+    before_host: str
+    after_host: str
+    before_at: str
+    after_at: str
+    changes: tuple[DiffChange, ...]
+
+
+@dataclass(frozen=True)
 class PlanStep:
     id: str
     title: str
@@ -347,6 +386,7 @@ class PlanStep:
     risk: str  # low | medium | high
     notes: str = ""
     skip_if: str | None = None
+    run_as_user: bool = False
 
 
 @dataclass

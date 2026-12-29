@@ -21,9 +21,11 @@ def detect_memory() -> MemoryInfo:
         if ":" not in line:
             continue
         key, rest = line.split(":", 1)
-        num = rest.strip().split()[0]
+        tokens = rest.strip().split()
+        if not tokens:
+            continue
         try:
-            parsed[key] = int(num)
+            parsed[key] = int(tokens[0])
         except ValueError:
             continue
     if not parsed:
@@ -32,7 +34,19 @@ def detect_memory() -> MemoryInfo:
     available = _kib(parsed, "MemAvailable", "MemFree")
     swap = _kib(parsed, "SwapTotal")
     if total and available / total < 0.08:
-        notes.append(note("mem.pressure", "Poca RAM libera: meglio un profilo bilanciato o a risparmio.", "warning"))
+        notes.append(
+            note(
+                "mem.pressure",
+                "Poca RAM libera: meglio un profilo bilanciato o a risparmio.",
+                "warning",
+            )
+        )
     if total and total < 2 * 1024**3:
-        notes.append(note("mem.low", "Meno di 2 GiB: alcuni stack developer/cyber pesanti non ci stanno.", "warning"))
+        notes.append(
+            note(
+                "mem.low",
+                "Meno di 2 GiB: alcuni stack developer/cyber pesanti non ci stanno.",
+                "warning",
+            )
+        )
     return MemoryInfo(total_bytes=total, available_bytes=available, swap_bytes=swap, notes=tuple(notes))

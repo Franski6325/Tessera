@@ -20,6 +20,12 @@ class Control:
     # never encrypts an existing live disk
     destructive: bool = False
 
+    def title(self, lang: str = "it") -> str:
+        return self.title_en if lang == "en" else self.title_it
+
+    def blurb(self, lang: str = "it") -> str:
+        return self.blurb_en if lang == "en" else self.blurb_it
+
 
 CONTROLS: tuple[Control, ...] = (
     Control(
@@ -36,7 +42,7 @@ CONTROLS: tuple[Control, ...] = (
         "firewall_allow_ssh",
         "Consenti SSH in ingresso (porta 22)",
         "Allow inbound SSH (port 22)",
-        "Solo se amministri la macchina da remoto. Su un portatile desktop-local, lascialo spento.",
+        "Solo se amministri la macchina da remoto. Su un portatile locale lascialo spento.",
         "Only if you administer this host remotely. Leave off for a local laptop.",
         "medium",
         True,
@@ -70,11 +76,18 @@ CONTROLS: tuple[Control, ...] = (
         "Local vault, encrypted database. Tessera never sees or stores your secrets.",
         "low",
         True,
-        frozenset({SecurityLevel.STANDARD, SecurityLevel.HARDENED, SecurityLevel.FORTRESS, SecurityLevel.RELAXED}),
+        frozenset(
+            {
+                SecurityLevel.STANDARD,
+                SecurityLevel.HARDENED,
+                SecurityLevel.FORTRESS,
+                SecurityLevel.RELAXED,
+            }
+        ),
     ),
     Control(
         "kernel_sysctl",
-        "Sysctl di raffreddamento kernel",
+        "Sysctl di rafforzamento kernel",
         "Kernel hardening sysctl",
         "ASLR, reverse-path filter, syncookies, kptr_restrict, dmesg_restrict, unprivileged bpf off.",
         "ASLR, rp_filter, syncookies, kptr_restrict, dmesg_restrict, unprivileged bpf off.",
@@ -106,8 +119,8 @@ CONTROLS: tuple[Control, ...] = (
         "ssh_hardening",
         "SSH: niente password, niente root login",
         "SSH: no passwords, no root login",
-        "Si applica solo se sshd è installato. Richiede che tu abbia già una chiave.",
-        "Only if sshd is installed. You must already have a key.",
+        "Si applica solo se sshd è installato. Richiede authorized_keys già configurato.",
+        "Only if sshd is installed. Requires an existing authorized_keys file.",
         "high",
         True,
         frozenset({SecurityLevel.HARDENED, SecurityLevel.FORTRESS}),
@@ -164,10 +177,12 @@ CONTROLS: tuple[Control, ...] = (
     ),
     Control(
         "luks_check",
-        "Verifica cifratura disco (LUKS) — nessuna formatta",
+        "Verifica cifratura disco (LUKS) — nessuna formattazione",
         "Check disk encryption (LUKS) — never formats",
-        "Se il root non è cifrato, Tessera spiega come farlo su una nuova installazione. Non cifra un disco già in uso.",
-        "If root is not encrypted, Tessera explains how to do it on a fresh install. It will not encrypt an in-use disk.",
+        "Se il root non è cifrato, Tessera spiega come farlo su una nuova installazione. "
+        "Non cifra un disco già in uso.",
+        "If root is not encrypted, Tessera explains how to do it on a fresh install. "
+        "It will not encrypt an in-use disk.",
         "low",
         True,
         frozenset({SecurityLevel.STANDARD, SecurityLevel.HARDENED, SecurityLevel.FORTRESS}),
@@ -177,16 +192,16 @@ CONTROLS: tuple[Control, ...] = (
         "securetty_umask",
         "umask 027 e lock dello schermo",
         "umask 027 and screen lock",
-        "Nuovi file non leggibili dal mondo. Ricorda il lock (GNOME/KDE/swaylock) — non lo forza in modo distruttivo.",
-        "New files not world-readable. Reminds you to lock (GNOME/KDE/swaylock) — never wrecks the DE.",
+        "Nuovi file non leggibili dal mondo. Ricorda il lock (GNOME/KDE/swaylock) — non rompe il DE.",
+        "New files not world-readable. Reminds you to lock (GNOME/KDE/swaylock) — never wrecks DE.",
         "low",
         True,
         frozenset({SecurityLevel.HARDENED, SecurityLevel.FORTRESS}),
     ),
     Control(
         "tmp_tmpfs",
-        "/tmp su tmpfs (se RAM ≥ 8 GiB)",
-        "/tmp on tmpfs (if RAM ≥ 8 GiB)",
+        "/tmp su tmpfs (se RAM >= 8 GiB)",
+        "/tmp on tmpfs (if RAM >= 8 GiB)",
         "Meno persistenza di scrap. Saltato se la RAM è bassa.",
         "Less leftover scrap. Skipped on low RAM.",
         "medium",
@@ -215,7 +230,7 @@ def defaults_for(level: SecurityLevel) -> list[SecurityToggle]:
         enabled = level in ctrl.levels or (
             level == SecurityLevel.RELAXED and ctrl.id in {"password_store"}
         )
-        # SSH allow is off unless relaxed/standard *and* user turns it on — default off
+        # SSH allow is off by default — operator turns it on explicitly if needed
         if ctrl.id == "firewall_allow_ssh":
             enabled = False
         if ctrl.id == "fail2ban":

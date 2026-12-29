@@ -6,8 +6,8 @@ import errno
 import os
 import shutil
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from tessera.exceptions import ProbeError
 from tessera.models import ProbeNote
@@ -16,23 +16,27 @@ SYS = Path("/sys")
 PROC = Path("/proc")
 
 
-def read_text(path: Path | str, *, default: str | None = None, max_bytes: int = 1_000_000) -> str | None:
+def read_text(
+    path: Path | str,
+    *,
+    default: str | None = None,
+    max_bytes: int = 1_000_000,
+) -> str | None:
     p = Path(path)
     try:
         data = p.read_bytes()[:max_bytes]
         return data.decode("utf-8", errors="replace").strip()
-    except FileNotFoundError:
-        return default
-    except PermissionError:
+    except (FileNotFoundError, PermissionError, IsADirectoryError):
         return default
     except OSError as exc:
-        # sysfs often returns EINVAL for inapplicable nodes (e.g. wlan0/speed).
+        # sysfs often returns EINVAL/ENODATA for inapplicable nodes (e.g. wlan0/speed).
         if getattr(exc, "errno", None) in {
             errno.EINVAL,
             errno.ENOTTY,
             errno.ENODEV,
             errno.EOPNOTSUPP,
             errno.EIO,
+            errno.ENODATA,
         }:
             return default
         if default is not None:
@@ -73,8 +77,7 @@ def run(
             args,
             check=check,
             text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             timeout=timeout,
             env={**os.environ, "LC_ALL": "C"},
         )
